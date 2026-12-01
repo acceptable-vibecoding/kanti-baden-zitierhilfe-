@@ -4,8 +4,8 @@ Die Kanti Baden Zitierhilfe ist eine statische Web-App ohne eigenen Server, ohne
 
 ## Lücke melden
 
-- Bevorzugt: über GitHub **Private Vulnerability Reporting** (Reiter «Security» → «Report a vulnerability») im Repository https://github.com/joshbusslinger-code/kanti-baden-zitierhilfe-
-- Falls das nicht verfügbar ist: ein [Issue](https://github.com/joshbusslinger-code/kanti-baden-zitierhilfe-/issues) eröffnen, **ohne** Details zur Ausnutzung zu nennen (z. B. «Sicherheitsproblem, bitte privaten Kontakt»). Wir melden uns dort.
+- Bevorzugt: über GitHub **Private Vulnerability Reporting** (Reiter «Security» → «Report a vulnerability») im Repository https://github.com/acceptable-vibecoding/kanti-baden-zitierhilfe-
+- Falls das nicht verfügbar ist: ein [Issue](https://github.com/acceptable-vibecoding/kanti-baden-zitierhilfe-/issues) eröffnen, **ohne** Details zur Ausnutzung zu nennen (z. B. «Sicherheitsproblem, bitte privaten Kontakt»). Wir melden uns dort.
 
 Bitte keine persönlichen Daten in öffentliche Issues schreiben.
 

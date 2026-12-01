@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { addByLink, collectProblems, LIST_KEY, mockNetwork } from './helpers';
+import { addByLink, collectProblems, LIST_KEY, mockNetwork, startManual } from './helpers';
 
 const SRF = 'https://www.srf.ch/news/regional/aargau-solothurn/neue-velowege-in-baden';
 
@@ -93,10 +93,11 @@ test('Offline: klare deutsche Meldung, manuelle Erfassung funktioniert weiter', 
   await expect(page.locator('.warnings')).toContainText(/keine Daten gefunden|nicht erreichbar/);
   // Manuell
   await page.getByRole('button', { name: 'Verwerfen' }).click();
-  await page.getByRole('button', { name: 'Ohne Link erfassen' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Verwerfen' }).click();
+  await startManual(page, 'buch');
   await page.locator('.field[data-key="title"] input').fill('Offline-Buch');
   await expect(page.locator('#cite-entry')).toContainText('Offline-Buch');
-  await page.locator('.field[data-key="authors"] .person-name input').first().fill('Muster');
+  await page.locator('.field[data-key="authors"] .person-input').first().fill('Muster');
   await page.getByRole('button', { name: 'Zum Quellenverzeichnis hinzufügen' }).click();
   await expect(page.locator('.entries li')).toHaveCount(1);
   await context.setOffline(false);

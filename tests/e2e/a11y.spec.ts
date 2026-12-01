@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { expect, test, type Page } from '@playwright/test';
-import { addByLink, collectProblems, mockNetwork } from './helpers';
+import { addByLink, collectProblems, mockNetwork, startManual } from './helpers';
 
 const axeSource = readFileSync(createRequire(import.meta.url).resolve('axe-core/axe.min.js'), 'utf8');
 const PAGES = ['index.html', 'hilfe.html', 'datenschutz.html', 'nutzungsbedingungen.html', 'impressum.html'];
@@ -48,8 +48,7 @@ for (const scheme of ['light', 'dark'] as const) {
 
     test('Deaktivierter Button (nur Fussnote) bleibt lesbar', async ({ page }) => {
       await page.goto('/');
-      await page.getByRole('button', { name: 'Ohne Link erfassen' }).click();
-      await page.getByLabel('Quellentyp').selectOption('gesetz');
+      await startManual(page, 'gesetz');
       expect(await axe(page)).toEqual([]);
     });
   });

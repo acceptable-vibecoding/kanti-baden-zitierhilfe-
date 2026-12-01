@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { addByLink, collectProblems, mockNetwork } from './helpers';
+import { addByLink, collectProblems, mockNetwork, startManual } from './helpers';
 
 const PAGES = ['index.html', 'hilfe.html', 'datenschutz.html', 'nutzungsbedingungen.html', 'impressum.html'];
 
@@ -62,8 +62,7 @@ for (const p of PAGES) {
     if (p === 'index.html') {
       await addByLink(page, 'https://www.srf.ch/news/regional/aargau-solothurn/neue-velowege-in-baden/' + 'sehr-langer-pfad-'.repeat(8));
       await page.getByRole('button', { name: 'Zum Quellenverzeichnis hinzufügen' }).click();
-      await page.getByRole('button', { name: 'Ohne Link erfassen' }).click();
-      await page.locator('#type-select').selectOption('sammelband-beitrag');
+      await startManual(page, 'sammelband-beitrag');
     }
     const { sw, cw } = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth }));
     expect(sw, `scrollWidth ${sw} > ${cw}`).toBeLessThanOrEqual(cw);

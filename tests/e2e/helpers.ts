@@ -72,5 +72,24 @@ export async function addByLink(page: Page, link: string): Promise<void> {
   await page.getByLabel('Link, DOI oder ISBN einfügen').fill(link);
   await page.getByRole('button', { name: 'Zitat erstellen' }).click();
   await page.locator('#result-h').waitFor();
-  await page.locator('#cite-foot:not(:empty)').waitFor(); // Vorschau wird im nächsten Frame befüllt
+  await page.waitForFunction(() => !!document.querySelector('#cite-foot')?.textContent); // Vorschau wird im nächsten Frame befüllt (auf dem Telefon eingeklappt)
+}
+
+/** Manuelle Erfassung starten und einen Quellentyp aus der Auswahl wählen. */
+export async function startManual(page: Page, type: string): Promise<void> {
+  await page.getByRole('button', { name: 'Ohne Link erfassen' }).click();
+  await page.locator(`.type-card[data-type="${type}"]`).click();
+  await page.waitForFunction(() => !!document.querySelector('#cite-foot')?.textContent);
+}
+
+/** Quellentyp im geöffneten Formular über «Typ ändern» wechseln. */
+export async function changeType(page: Page, type: string): Promise<void> {
+  await page.getByRole('button', { name: 'Typ ändern' }).click();
+  await page.locator(`.type-card[data-type="${type}"]`).click();
+  await page.waitForFunction(() => !!document.querySelector('#cite-foot')?.textContent);
+}
+
+/** Name der ersten Person eines Personenfelds eintragen. */
+export async function fillPerson(page: Page, key: string, name: string, index = 0): Promise<void> {
+  await page.locator(`.field[data-key="${key}"] .person-input`).nth(index).fill(name);
 }

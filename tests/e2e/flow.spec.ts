@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { addByLink, LIST_KEY, mockNetwork } from './helpers';
+import { addByLink, changeType, fillPerson, LIST_KEY, mockNetwork, startManual } from './helpers';
 
 const SRF = 'https://www.srf.ch/news/regional/aargau-solothurn/neue-velowege-in-baden';
 
@@ -125,14 +125,15 @@ test('?q= mit Müll zeigt Fehlermeldung, kein Absturz', async ({ page }) => {
 test('Typwechsel behält gemeinsame Felder', async ({ page }) => {
   await page.goto('/');
   await addByLink(page, SRF);
-  await expect(page.locator('#type-select')).toHaveValue('online-zeitung');
-  await page.locator('#type-select').selectOption('blog');
+  await expect(page.locator('.type-line')).toContainText('Zeitungsartikel online');
+  await changeType(page, 'blog');
   await expect(page.locator('.field[data-key="title"] input')).toHaveValue('Neue Velowege in Baden: Stadt investiert Millionen');
   await expect(page.locator('.field[data-key="url"] input')).toHaveValue(SRF);
-  await expect(page.locator('.field[data-key="authors"] .person-name input').first()).toHaveValue('Beispiel');
-  await page.locator('#type-select').selectOption('buch');
+  await expect(page.locator('.field[data-key="authors"] .person-fam').first()).toHaveValue('Beispiel');
+  await changeType(page, 'buch');
+  await expect(page.locator('.type-line')).toContainText('Buch');
   await expect(page.locator('.field[data-key="title"] input')).toHaveValue('Neue Velowege in Baden: Stadt investiert Millionen');
-  await expect(page.locator('.field[data-key="authors"] .person-name input').first()).toHaveValue('Beispiel');
+  await expect(page.locator('.field[data-key="authors"] .person-fam').first()).toHaveValue('Beispiel');
   await expect(page.locator('#cite-entry')).toContainText('Beispiel, Anna/Beispiel, Bruno: Neue Velowege');
 });
 
@@ -177,18 +178,20 @@ test('Manuelle Erfassung: jeder Quellentyp ergibt Vorschau und (ausser Gesetz) L
   const problems: string[] = [];
   page.on('pageerror', (e) => problems.push(e.message));
   await page.goto('/');
-  await page.getByRole('button', { name: 'Ohne Link erfassen' }).click();
-  await expect(page.locator('#result-h')).toBeVisible();
+  await startManual(page, 'webseite');
   for (const t of TYPES) {
-    await page.locator('#type-select').selectOption(t);
+    await changeType(page, t);
+    // «Weitere Angaben» öffnen, damit alle Felder erreichbar sind
+    const more = page.locator('details.optional');
+    if (await more.count()) await more.evaluate((d) => ((d as HTMLDetailsElement).open = true));
     // alle sichtbaren Textfelder mit Beispielwerten füllen (Personen, Titel, …)
-    const texts = page.locator('#result .fields input[type="text"]:not([inputmode="numeric"]), #result .fields textarea');
+    const texts = page.locator('#result .form-fields input[type="text"]:not([inputmode="numeric"]):not(.person-fam):not(.person-giv):not(.date-input), #result .form-fields textarea');
     const n = await texts.count();
     for (let i = 0; i < n; i++) {
       const el = texts.nth(i);
       if (!(await el.isEditable())) continue;
       const key = await el.evaluate((e) => (e.closest('[data-key]') as HTMLElement | null)?.dataset.key ?? '');
-      await el.fill(key === 'url' ? 'https://example.org/' + t : key === 'family' ? 'Muster' : `Test ${t} ${key || i}`);
+      await el.fill(key === 'url' ? 'https://example.org/' + t : (await el.getAttribute('class'))?.includes('person-input') ? 'Max Muster' : `Test ${t} ${key || i}`);
     }
     const cite = await page.locator('#cite-foot').innerText();
     expect(cite.length, t).toBeGreaterThan(3);
@@ -198,10 +201,9 @@ test('Manuelle Erfassung: jeder Quellentyp ergibt Vorschau und (ausser Gesetz) L
   }
   expect(problems).toEqual([]);
   // Buch einmal wirklich speichern
-  await page.locator('#type-select').selectOption('buch');
+  await changeType(page, 'buch');
   await page.locator('.field[data-key="title"] input').fill('Mein Buch');
-  await page.locator('.field[data-key="authors"] .person-name input').first().fill('Muster');
-  await page.locator('.field[data-key="authors"] .person-given input').first().fill('Max');
+  await fillPerson(page, 'authors', 'Muster, Max');
   await page.getByRole('button', { name: 'Zum Quellenverzeichnis hinzufügen' }).click();
   await expect(page.locator('.entries li .cite')).toContainText('Muster, Max: Mein Buch');
 });

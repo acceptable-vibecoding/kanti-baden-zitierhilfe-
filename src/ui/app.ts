@@ -3,23 +3,26 @@ import {
   FIELDS_BY_TYPE,
   FOOTNOTE_TAKES_KEYWORD,
   FOOTNOTE_TAKES_PAGES,
-  TYPE_GROUPS,
   TYPE_LABELS,
   formatEntry,
-  formatFootnote,
   sortEntries,
   suggestKeyword,
   toCitationType,
-  type CitationData,
   type CitationType,
+  type FieldSpec,
 } from '../citation';
 import { detectInput, isKbzPageMessage, resolveFromHtml, resolveSource, type SourceData } from '../metadata';
 import { bookmarkletSection } from './bookmarklet-ui';
 import { renderChrome } from './chrome';
 import { copyButton } from './clipboard';
 import { confirmDialog } from './dialog';
-import { announce, clear, h } from './dom';
-import { buildFields, cleanData } from './form';
+import { announce, append, clear, h } from './dom';
+import { buildPreview, splitPlaceholders } from './completeness';
+import { clearDraft, hasUserContent, loadDraft, saveDraft } from './draft';
+import { shortLabel } from './field-help';
+import { buildForm, type BuiltForm, type FormCtx } from './form';
+import { cleanData } from './form-data';
+import { typeChooser } from './type-chooser';
 import { isPersistent, loadList, newId, saveList, sourceKeys, type StoredEntry } from './store';
 
 interface Draft {
@@ -31,6 +34,9 @@ interface Draft {
   keywordTouched: boolean;
   pages: string;
   editingId: string | null;
+  /** Datumsfelder mit "Datum unbekannt (o.J.)". */
+  unknown: Set<string>;
+  origin: 'link' | 'manual' | 'edit';
 }
 
 const MAX_INPUT = 2048;
@@ -67,6 +73,7 @@ export function mountApp(root: HTMLElement): void {
   const submit = h('button', { type: 'submit', class: 'btn btn-primary' }, 'Zitat erstellen');
   const manual = h('button', { type: 'button', class: 'btn-text', onclick: () => startManual() }, 'Ohne Link erfassen');
   const status = h('div', { class: 'status', id: 'status', role: 'status', 'aria-live': 'polite' });
+  const restoreBox = h('section', { class: 'msg restore', 'aria-label': 'Entwurf', hidden: true });
   const resultBox = h('section', { class: 'card', id: 'result', 'aria-labelledby': 'result-h', hidden: true });
   const listBox = h('section', { class: 'list-panel', id: 'liste', 'aria-labelledby': 'list-h' });
 
@@ -105,6 +112,7 @@ export function mountApp(root: HTMLElement): void {
         { class: 'col-main' },
         h('h1', null, 'Quelle zitieren'),
         h('p', { class: 'lead' }, 'Fussnote und Quellenverzeichnis-Eintrag nach den Zitierregeln der Kantonsschule Baden, in Sekunden.'),
+        restoreBox,
         lookup,
         status,
         resultBox,
@@ -128,7 +136,7 @@ export function mountApp(root: HTMLElement): void {
         'div',
         { class: 'msg msg-error' },
         h('p', null, h('strong', null, 'Das hat nicht geklappt. '), msg),
-        h('p', null, 'Prüfen Sie die Eingabe oder erfassen Sie die Quelle ', h('button', { type: 'button', class: 'btn-text', onclick: () => startManual() }, 'ohne Link von Hand'), '.'),
+        h('p', null, 'Prüfe die Eingabe oder erfasse die Quelle ', h('button', { type: 'button', class: 'btn-text', onclick: () => startManual() }, 'ohne Link von Hand'), '.'),
       ),
     );
   }
@@ -156,7 +164,7 @@ export function mountApp(root: HTMLElement): void {
     const q = sanitizeInput(raw);
     input.value = q;
     if (!q) {
-      showError('Bitte fügen Sie einen Link, eine DOI oder eine ISBN ein.');
+      showError('Bitte füge einen Link, eine DOI oder eine ISBN ein.');
       input.focus();
       return;
     }
@@ -203,8 +211,12 @@ export function mountApp(root: HTMLElement): void {
       keywordTouched: false,
       pages: '',
       editingId: null,
+      unknown: new Set(),
+      origin: 'link',
     };
-    renderResult(true);
+    chooserOpen = false;
+    restoreBox.hidden = true;
+    renderResult('heading');
   }
 
   function startManual() {
@@ -212,6 +224,7 @@ export function mountApp(root: HTMLElement): void {
     abort = null;
     submit.disabled = false;
     clearStatus();
+    restoreBox.hidden = true;
     draft = {
       type: 'buch',
       data: { authors: [{ family: '' }], accessed: today() },
@@ -221,8 +234,24 @@ export function mountApp(root: HTMLElement): void {
       keywordTouched: false,
       pages: '',
       editingId: null,
+      unknown: new Set(),
+      origin: 'manual',
     };
-    renderResult(true);
+    chooserOpen = true;
+    chooserFromForm = false;
+    renderResult('heading');
+  }
+
+  /** Typ gewählt (oder geändert): gemeinsame Werte bleiben, Abrufdatum wird bei Bedarf ergänzt. */
+  function pickType(t: CitationType) {
+    if (!draft) return;
+    draft.type = t;
+    if (!draft.data.accessed) draft.data.accessed = today();
+    chooserOpen = false;
+    isbnNote = '';
+    renderResult('heading');
+    scheduleSave();
+    announce('Quellentyp: ' + TYPE_LABELS[t]);
   }
 
   function figureNumber(): number {
@@ -235,69 +264,149 @@ export function mountApp(root: HTMLElement): void {
     return bilder.length + 1;
   }
 
+  // ---------- Entwurf zwischenspeichern ----------
+  let saveTimer = 0;
+  function scheduleSave() {
+    window.clearTimeout(saveTimer);
+    saveTimer = window.setTimeout(saveNow, 400);
+  }
+  function saveNow() {
+    window.clearTimeout(saveTimer);
+    if (!draft || draft.editingId || chooserOpen) return;
+    saveDraft({
+      type: draft.type,
+      data: draft.data,
+      keyword: draft.keyword,
+      keywordTouched: draft.keywordTouched,
+      pages: draft.pages,
+      unknown: [...draft.unknown],
+    });
+  }
+  window.addEventListener('pagehide', saveNow);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') saveNow();
+  });
+
   // ---------- Ergebnis-Karte ----------
   let entryEl: HTMLElement;
   let footEl: HTMLElement;
+  let peekEl: HTMLElement;
+  let progressEl: HTMLElement;
+  let progressBar: HTMLProgressElement;
+  let chipsEl: HTMLElement;
   let warnEl: HTMLElement;
   let addBtn: HTMLButtonElement;
   let keywordInput: HTMLInputElement | null = null;
+  let form: BuiltForm | null = null;
   let lastEntryText = '';
   let lastFootText = '';
+  let lastMissing: FieldSpec[] = [];
+  let chooserOpen = false;
+  let chooserFromForm = false;
+  let previewOpen = false;
+  let isbnNote = '';
 
-  function renderResult(focus: boolean) {
+  const BOOK_TYPES: ReadonlySet<CitationType> = new Set<CitationType>(['buch', 'ebook', 'sammelband']);
+
+  function renderResult(focus: 'heading' | 'none') {
     if (!draft) {
       resultBox.hidden = true;
+      document.body.classList.remove('has-draft');
       return;
     }
     const d = draft;
     clear(resultBox);
     resultBox.hidden = false;
+    document.body.classList.add('has-draft');
 
-    // Typ-Auswahl
-    const sel = h('select', { id: 'type-select' });
-    for (const g of TYPE_GROUPS) {
-      const og = h('optgroup', { label: g.label });
-      for (const t of g.types) og.append(h('option', { value: t, selected: t === d.type }, TYPE_LABELS[t]));
-      sel.append(og);
+    if (chooserOpen) {
+      const ch = typeChooser({
+        current: chooserFromForm ? d.type : undefined,
+        onPick: pickType,
+        cancelLabel: chooserFromForm ? 'Zurück zum Formular' : 'Abbrechen',
+        onCancel: () => {
+          if (chooserFromForm) {
+            chooserOpen = false;
+            renderResult('heading');
+          } else discard(true);
+        },
+      });
+      resultBox.append(ch.el);
+      ch.focus();
+      resultBox.scrollIntoView({ block: 'start', behavior: reducedMotion() ? 'auto' : 'smooth' });
+      return;
     }
-    sel.addEventListener('change', () => {
-      d.type = sel.value as CitationType;
-      renderResult(false);
-      document.getElementById('type-select')?.focus();
-      announce('Quellentyp geändert: ' + TYPE_LABELS[d.type]);
-    });
 
+    const specs = FIELDS_BY_TYPE[d.type];
     warnEl = h('div', { class: 'warnings' });
     entryEl = h('p', { class: 'cite', id: 'cite-entry', lang: 'de-CH' });
     footEl = h('p', { class: 'cite', id: 'cite-foot', lang: 'de-CH' });
+    peekEl = h('p', { class: 'preview-peek', 'aria-hidden': 'true' });
+    progressEl = h('p', { class: 'progress-text', role: 'status', 'aria-live': 'polite' });
+    progressBar = h('progress', { class: 'progress-bar', 'aria-hidden': 'true', max: 1, value: 0 });
+    chipsEl = h('p', { class: 'progress-chips' });
 
     const takesKeyword = FOOTNOTE_TAKES_KEYWORD.has(d.type);
     const takesPages = FOOTNOTE_TAKES_PAGES.has(d.type);
     keywordInput = null;
     const extras = h('div', { class: 'foot-extras' });
     if (takesKeyword) {
-      keywordInput = h('input', { type: 'text', id: 'kw', autocomplete: 'off', value: d.keyword });
+      keywordInput = h('input', {
+        type: 'text',
+        id: 'kw',
+        autocomplete: 'off',
+        autocapitalize: 'sentences',
+        spellcheck: 'false',
+        enterkeyhint: 'next',
+        'aria-describedby': 'kw-hint',
+        value: d.keyword,
+        placeholder: 'z. B. Indien',
+      });
       keywordInput.addEventListener('input', () => {
         d.keyword = keywordInput!.value;
         d.keywordTouched = true;
         refresh();
+        scheduleSave();
       });
       extras.append(
-        h('div', { class: 'field' }, h('label', { for: 'kw' }, 'Stichwort'), keywordInput, h('p', { class: 'hint' }, 'Prägnantes Wort aus dem Titel.')),
+        h('div', { class: 'field' }, h('label', { for: 'kw' }, 'Stichwort'), h('p', { class: 'hint', id: 'kw-hint' }, 'Ein prägnantes Wort aus dem Titel. Wird automatisch vorgeschlagen.'), keywordInput),
       );
     }
     if (takesPages) {
-      const pg = h('input', { type: 'text', id: 'pg', autocomplete: 'off', value: d.pages, placeholder: 'z. B. 24 oder 24–26' });
+      const pg = h('input', {
+        type: 'text',
+        id: 'pg',
+        autocomplete: 'off',
+        autocapitalize: 'none',
+        enterkeyhint: 'next',
+        'aria-describedby': 'pg-hint',
+        value: d.pages,
+        placeholder: 'z. B. 24 oder 24-26',
+      });
       pg.addEventListener('input', () => {
         d.pages = pg.value;
         refresh();
+        scheduleSave();
       });
-      extras.append(h('div', { class: 'field' }, h('label', { for: 'pg' }, 'Seite(n)'), pg));
+      extras.append(h('div', { class: 'field' }, h('label', { for: 'pg' }, 'Seite(n) für die Fussnote'), h('p', { class: 'hint', id: 'pg-hint' }, 'Die Seite, auf der du die Stelle gefunden hast.'), pg));
     }
 
     const notInList = ENTRY_NOT_IN_LIST.has(d.type);
-    addBtn = h('button', { type: 'button', class: 'btn btn-primary', onclick: () => void addToList() }, d.editingId ? 'Änderung speichern' : 'Zum Quellenverzeichnis hinzufügen');
+    addBtn = h(
+      'button',
+      { type: 'button', class: 'btn btn-primary', onclick: () => void addToList() },
+      d.editingId ? 'Änderung speichern' : 'Zum Quellenverzeichnis hinzufügen',
+    );
     if (notInList) addBtn.disabled = true;
+
+    const confirmIncomplete = (what: string) => async () => {
+      if (!lastMissing.length) return true;
+      return confirmDialog(
+        `Es fehlen noch Pflichtangaben (${lastMissing.map((s) => shortLabel(s.label)).join(', ')}). In der Kopie stehen dann Platzhalter wie «[Titel]». ${what}`,
+        'Trotzdem kopieren',
+        'Zurück zum Formular',
+      );
+    };
 
     const entryBlock = notInList
       ? h('div', { class: 'cite-block' }, h('h3', null, 'Eintrag im Quellenverzeichnis'), h('p', { class: 'muted' }, 'Dieser Quellentyp erscheint nur in der Fussnote, nicht im Quellenverzeichnis.'))
@@ -306,49 +415,128 @@ export function mountApp(root: HTMLElement): void {
           { class: 'cite-block' },
           h('h3', null, 'Eintrag im Quellenverzeichnis'),
           entryEl,
-          h('div', { class: 'actions' }, copyButton('Eintrag kopieren', () => lastEntryText, { selectTarget: () => entryEl })),
+          h('div', { class: 'actions' }, copyButton('Eintrag kopieren', () => lastEntryText, { selectTarget: () => entryEl, confirm: confirmIncomplete('Trotzdem kopieren?') })),
         );
 
-    const ctx = {
+    const toggle = h(
+      'button',
+      {
+        type: 'button',
+        class: 'preview-toggle',
+        'aria-expanded': String(previewOpen),
+        'aria-controls': 'preview-body',
+        'aria-label': previewOpen ? 'Vorschau schliessen' : 'Vorschau öffnen',
+      },
+      h('span', { class: 'preview-toggle-label' }, 'Vorschau'),
+      h('span', { class: 'preview-chev', 'aria-hidden': 'true' }),
+    );
+    const preview = h(
+      'section',
+      { class: 'preview' + (previewOpen ? ' is-open' : ''), id: 'preview', 'aria-labelledby': 'preview-h' },
+      h('h3', { id: 'preview-h', class: 'sr-only' }, 'Vorschau'),
+      h('div', { class: 'preview-head' }, progressEl, toggle),
+      progressBar,
+      peekEl,
+      h(
+        'div',
+        { class: 'preview-body', id: 'preview-body' },
+        chipsEl,
+        entryBlock,
+        h(
+          'div',
+          { class: 'cite-block' },
+          h('h3', null, 'Fussnote (Kurzbeleg)'),
+          footEl,
+          h('div', { class: 'actions' }, copyButton('Fussnote kopieren', () => lastFootText, { selectTarget: () => footEl, confirm: confirmIncomplete('Trotzdem kopieren?') })),
+        ),
+      ),
+    );
+    const setPreviewOpen = (open: boolean) => {
+      previewOpen = open;
+      preview.classList.toggle('is-open', open);
+      toggle.setAttribute('aria-expanded', String(open));
+      toggle.setAttribute('aria-label', open ? 'Vorschau schliessen' : 'Vorschau öffnen');
+    };
+    toggle.addEventListener('click', () => setPreviewOpen(!previewOpen));
+    peekEl.addEventListener('click', () => setPreviewOpen(!previewOpen));
+    preview.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && previewOpen) {
+        setPreviewOpen(false);
+        toggle.focus();
+      }
+    });
+
+    const ctx: FormCtx = {
+      type: d.type,
       data: d.data,
       confidence: d.confidence,
+      unknown: d.unknown,
       onChange: (key: string) => {
         if (key === 'title' && !d.keywordTouched) {
           d.keyword = suggestKeyword(String(d.data.title ?? ''), d.data.authors as any);
           if (keywordInput) keywordInput.value = d.keyword;
         }
         refresh();
+        scheduleSave();
       },
     };
-    const fields = buildFields(FIELDS_BY_TYPE[d.type], ctx);
+    form = buildForm(specs, ctx, () => addBtn.focus());
 
-    resultBox.append(
-      h('h2', { id: 'result-h', tabindex: '-1' }, d.editingId ? 'Eintrag bearbeiten' : 'Zitat prüfen'),
-      h('div', { class: 'field' }, h('label', { for: 'type-select' }, 'Quellentyp'), sel),
+    const typeLine = h(
+      'p',
+      { class: 'type-line' },
+      'Quellentyp: ',
+      h('strong', null, TYPE_LABELS[d.type]),
+      ' ',
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'btn-text',
+          onclick: () => {
+            chooserOpen = true;
+            chooserFromForm = true;
+            renderResult('none');
+          },
+        },
+        'Typ ändern',
+      ),
+    );
+
+    const heading = d.editingId ? 'Eintrag bearbeiten' : d.origin === 'manual' ? 'Quelle erfassen' : 'Zitat prüfen';
+    const hasLow = Object.values(d.confidence).includes('low');
+
+    append(
+      resultBox,
+      h('h2', { id: 'result-h', tabindex: '-1' }, heading),
+      typeLine,
+      preview,
       warnEl,
+      BOOK_TYPES.has(d.type) ? isbnBox() : null,
+      h('h3', { class: 'form-h' }, 'Angaben zur Quelle'),
+      hasLow ? h('p', { class: 'hint' }, 'Grau gestrichelte Felder wurden unsicher erkannt. Bitte mit der Quelle vergleichen.') : null,
+      form.el,
+      extras.childElementCount ? h('div', { class: 'foot-extras-box' }, h('h3', { class: 'form-h' }, 'Für die Fussnote'), extras) : null,
       h(
         'div',
-        { class: 'preview' },
-        entryBlock,
-        h(
-          'div',
-          { class: 'cite-block' },
-          h('h3', null, 'Fussnote (Kurzbeleg)'),
-          extras,
-          footEl,
-          h('div', { class: 'actions' }, copyButton('Fussnote kopieren', () => lastFootText, { selectTarget: () => footEl })),
-        ),
-        h('div', { class: 'actions actions-main' }, addBtn, h('button', { type: 'button', class: 'btn-text', onclick: () => discard() }, 'Verwerfen')),
+        { class: 'actions actions-main' },
+        addBtn,
+        h('button', { type: 'button', class: 'btn-text', onclick: () => void discard() }, 'Verwerfen'),
+        h('span', { class: 'kbd-tip small muted' }, 'Tipp: ', h('kbd', null, 'Strg'), ' / ', h('kbd', null, '⌘'), ' + ', h('kbd', null, 'Enter'), ' fügt hinzu.'),
       ),
-      h('h3', { class: 'form-h' }, 'Angaben prüfen und korrigieren'),
-      h('p', { class: 'hint' }, 'Mit * markierte Felder sind Pflicht. Hellgrau hinterlegte Felder wurden unsicher erkannt.'),
-      fields,
     );
     refresh();
-    if (focus) {
-      document.getElementById('result-h')?.focus();
+    updatePreview();
+    if (focus === 'heading') {
+      const fresh = d.origin === 'manual' && !d.editingId;
       resultBox.scrollIntoView({ block: 'start', behavior: reducedMotion() ? 'auto' : 'smooth' });
-      announce('Ergebnis bereit. Bitte Angaben prüfen.');
+      if (fresh) {
+        // Frisch gewählter Typ: gleich ins erste Feld, damit man sofort tippen kann
+        const first = resultBox.querySelector<HTMLElement>('.form-fields input:not([type="checkbox"]):not([type="date"]):not([disabled]), .form-fields textarea');
+        if (first && (window.matchMedia?.('(pointer: fine)').matches ?? true)) first.focus({ preventScroll: true });
+        else document.getElementById('result-h')?.focus({ preventScroll: true });
+      } else document.getElementById('result-h')?.focus({ preventScroll: true });
+      announce(fresh ? `Quellentyp ${TYPE_LABELS[d.type]}. Bitte Angaben ausfüllen.` : 'Ergebnis bereit. Bitte Angaben prüfen.');
     }
   }
 
@@ -356,10 +544,131 @@ export function mountApp(root: HTMLElement): void {
     return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
   }
 
-  function compute(data: CitationData, type: CitationType, keyword: string, pages: string, fig: number) {
-    const entry = formatEntry(data, type, { figureNumber: fig });
-    const foot = formatFootnote(data, type, { keyword: keyword.trim() || undefined, pages: pages.trim() || undefined, figureNumber: fig });
-    return { entry, foot };
+  // ---------- ISBN-Übernahme im Buchformular ----------
+  function isbnBox(): HTMLElement {
+    const input = h('input', {
+      type: 'text',
+      id: 'isbn-in',
+      inputmode: 'numeric',
+      autocomplete: 'off',
+      autocapitalize: 'none',
+      spellcheck: 'false',
+      enterkeyhint: 'go',
+      placeholder: 'z. B. 978-3-406-78048-9',
+      'aria-describedby': 'isbn-hint isbn-note',
+      value: draft && typeof draft.data.isbn === 'string' ? draft.data.isbn : '',
+    });
+    const note = h('p', { class: 'isbn-note', id: 'isbn-note', role: 'status', 'aria-live': 'polite' }, isbnNote);
+    const btn = h('button', { type: 'button', class: 'btn btn-secondary' }, 'Angaben übernehmen');
+    const go = async () => {
+      if (!draft) return;
+      const d = draft;
+      const raw = sanitizeInput(input.value);
+      if (!raw) {
+        note.textContent = 'Bitte zuerst die ISBN eingeben (steht meist hinten auf dem Buch oder im Impressum).';
+        input.focus();
+        return;
+      }
+      const det = detectInput(raw);
+      if (!det.ok || det.kind !== 'isbn') {
+        note.textContent = det.ok ? 'Das sieht nicht wie eine ISBN aus (10 oder 13 Ziffern).' : det.error;
+        input.focus();
+        return;
+      }
+      btn.disabled = true;
+      note.textContent = 'Suche Angaben …';
+      let res;
+      try {
+        res = await resolveSource(raw);
+      } catch {
+        res = { ok: false as const, error: 'Unerwarteter Fehler.' };
+      }
+      if (draft !== d) return;
+      if (!res.ok) {
+        btn.disabled = false;
+        note.textContent = res.error;
+        return;
+      }
+      const filled = fillEmpty(d, res.source);
+      isbnNote = filled.length
+        ? `Übernommen: ${filled.join(', ')}. Bitte kurz mit dem Buch vergleichen.`
+        : res.source.title
+          ? 'Alle Felder waren schon ausgefüllt, es wurde nichts überschrieben.'
+          : 'Zu dieser ISBN wurden keine Angaben gefunden. Bitte von Hand ausfüllen.';
+      renderResult('none');
+      document.getElementById('isbn-in')?.focus({ preventScroll: true });
+      announce(isbnNote);
+      scheduleSave();
+    };
+    btn.addEventListener('click', () => void go());
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        void go();
+      }
+    });
+    return h(
+      'div',
+      { class: 'isbn-box' },
+      h('label', { for: 'isbn-in' }, 'ISBN eingeben und Angaben übernehmen'),
+      h('p', { class: 'hint', id: 'isbn-hint' }, 'Füllt nur leere Felder. Dabei wird die ISBN an öffentliche Bücherdienste (Open Library, Google Books) geschickt.'),
+      h('div', { class: 'isbn-row' }, input, btn),
+      note,
+    );
+  }
+
+  /** Übernimmt Angaben nur in leere Felder. Gibt die Namen der gefüllten Felder zurück. */
+  function fillEmpty(d: Draft, src: SourceData): string[] {
+    const specs = FIELDS_BY_TYPE[d.type];
+    const label = (k: string) => {
+      const s = specs.find((x) => String(x.key) === k);
+      return s ? shortLabel(s.label) : k === 'isbn' ? 'ISBN' : k;
+    };
+    const filled: string[] = [];
+    const empty = (v: unknown) => v === undefined || v === null || (typeof v === 'string' && !v.trim());
+    for (const k of ['title', 'subtitle', 'publisher', 'place', 'edition', 'isbn', 'doi', 'containerTitle'] as const) {
+      const v = src[k];
+      if (!empty(v) && empty(d.data[k])) {
+        d.data[k] = v;
+        if (k !== 'isbn' && k !== 'doi') filled.push(label(k));
+        if (src.confidence[k]) d.confidence[k] = src.confidence[k]!;
+      }
+    }
+    const year = src.published?.year;
+    const cur = d.data.published as { year?: number } | undefined;
+    if (year && !cur?.year) {
+      d.data.published = { ...src.published };
+      d.unknown.delete('published');
+      filled.push(label('published'));
+    }
+    const people = (v: unknown) => Array.isArray(v) && (v as { family?: string }[]).some((p) => p.family?.trim());
+    const key = d.type === 'sammelband' ? 'editors' : 'authors';
+    if (src.authors.length && !people(d.data[key])) {
+      d.data[key] = src.authors.map((p) => ({ ...p }));
+      filled.push(label(key));
+    }
+    if (d.data.title && !d.keywordTouched && !d.keyword) d.keyword = suggestKeyword(String(d.data.title), d.data.authors as any);
+    return filled;
+  }
+
+  function compute() {
+    const d = draft!;
+    return buildPreview({
+      type: d.type,
+      specs: FIELDS_BY_TYPE[d.type],
+      data: d.data,
+      unknown: d.unknown,
+      keyword: d.keyword,
+      pages: d.pages,
+      figureNumber: figureNumber(),
+    });
+  }
+
+  function paintCite(el: HTMLElement, text: string, placeholders: string[]) {
+    clear(el);
+    for (const seg of splitPlaceholders(text, placeholders)) {
+      el.append(seg.ph ? h('span', { class: 'ph' }, seg.text) : document.createTextNode(seg.text));
+    }
   }
 
   let rafId = 0;
@@ -372,16 +681,36 @@ export function mountApp(root: HTMLElement): void {
   }
 
   function updatePreview() {
-    if (!draft) return;
+    if (!draft || chooserOpen) return;
     const d = draft;
-    const data = cleanData(d.data);
-    const { entry, foot } = compute(data, d.type, d.keyword, d.pages, figureNumber());
-    lastEntryText = entry.text;
-    lastFootText = foot.text;
-    entryEl.textContent = entry.text;
-    footEl.textContent = foot.text;
+    const pv = compute();
+    lastEntryText = pv.entry;
+    lastFootText = pv.foot;
+    lastMissing = pv.missing;
+    paintCite(entryEl, pv.entry, pv.placeholders);
+    paintCite(footEl, pv.foot, pv.placeholders);
+    paintCite(peekEl, ENTRY_NOT_IN_LIST.has(d.type) ? pv.foot : pv.entry, pv.placeholders);
+
+    const required = FIELDS_BY_TYPE[d.type].filter((s) => s.required && String(s.key) !== 'vgl');
+    const open = pv.missing.length;
+    progressEl.textContent = open === 0 ? 'Alles Nötige ausgefüllt ✓' : open === 1 ? 'Noch 1 Pflichtangabe offen' : `Noch ${open} Pflichtangaben offen`;
+    progressEl.classList.toggle('is-done', open === 0);
+    progressBar.max = Math.max(1, required.length);
+    progressBar.value = required.length - open;
+    clear(chipsEl);
+    chipsEl.hidden = open === 0;
+    if (open) {
+      chipsEl.append('Fehlt noch: ');
+      pv.missing.forEach((s, i) => {
+        if (i) chipsEl.append(', ');
+        chipsEl.append(h('button', { type: 'button', class: 'chip', onclick: () => form?.focusField(String(s.key)) }, shortLabel(s.label)));
+      });
+    }
+
     const all: string[] = [];
-    for (const w of [...d.warnings, ...entry.warnings, ...foot.warnings]) if (!all.includes(w)) all.push(w);
+    // Beim freien Erfassen zeigen Platzhalter und Fortschritt schon, was fehlt: «fehlt»-Hinweise wären doppelt.
+    const dup = (w: string) => d.origin === 'manual' && /fehlt|eingesetzt/.test(w);
+    for (const w of [...d.warnings, ...pv.entryWarnings.filter((x) => !dup(x)), ...pv.footWarnings.filter((x) => !dup(x))]) if (!all.includes(w)) all.push(w);
     clear(warnEl);
     if (all.length) {
       warnEl.append(h('p', { class: 'warn-h' }, 'Bitte beachten:'), h('ul', null, ...all.map((w) => h('li', null, w))));
@@ -389,16 +718,30 @@ export function mountApp(root: HTMLElement): void {
     } else warnEl.classList.remove('has');
   }
 
-  function discard() {
+  async function discard(silent = false) {
+    if (!silent && draft && hasUserContent(draft.data) && !(await confirmDialog('Diesen Entwurf verwerfen? Deine Eingaben gehen verloren.', 'Verwerfen', 'Zurück'))) return;
+    window.clearTimeout(saveTimer);
+    clearDraft();
     draft = null;
-    renderResult(false);
+    chooserOpen = false;
+    isbnNote = '';
+    renderResult('none');
     input.focus();
   }
 
   // ---------- Quellenverzeichnis ----------
   async function addToList() {
-    if (!draft) return;
+    if (!draft || ENTRY_NOT_IN_LIST.has(draft.type)) return;
     const d = draft;
+    if (lastMissing.length) {
+      const ok = await confirmDialog(
+        `Es fehlen noch Pflichtangaben (${lastMissing.map((m) => shortLabel(m.label)).join(', ')}). Trotzdem zum Quellenverzeichnis hinzufügen?`,
+        'Trotzdem hinzufügen',
+        'Zurück zum Formular',
+      );
+      if (!ok) return;
+    }
+    if (draft !== d) return;
     const data = cleanData(d.data);
     const keys = sourceKeys(data);
     const dup = keys.length ? list.find((e) => e.id !== d.editingId && sourceKeys(e.data).some((k) => keys.includes(k))) : undefined;
@@ -421,8 +764,12 @@ export function mountApp(root: HTMLElement): void {
     if (idx >= 0) list[idx] = { ...entry, added: list[idx]!.added };
     else list.push(entry);
     saveList(list);
+    window.clearTimeout(saveTimer);
+    clearDraft();
     draft = null;
-    renderResult(false);
+    chooserOpen = false;
+    isbnNote = '';
+    renderResult('none');
     input.value = '';
     renderList();
     announce('Zum Quellenverzeichnis hinzugefügt.');
@@ -467,7 +814,7 @@ export function mountApp(root: HTMLElement): void {
     }
     listBox.append(h('h2', { id: 'list-h' }, 'Quellenverzeichnis ', h('span', { class: 'count' }, `(${rows.length})`)));
     if (rows.length === 0) {
-      listBox.append(h('p', { class: 'muted' }, 'Noch leer. Erstellen Sie ein Zitat und fügen Sie es hinzu – die Einträge werden automatisch alphabetisch sortiert.'));
+      listBox.append(h('p', { class: 'muted' }, 'Noch leer. Erstelle ein Zitat und füge es hinzu – die Einträge werden automatisch alphabetisch sortiert.'));
     } else {
       listBox.append(
         ol,
@@ -502,15 +849,19 @@ export function mountApp(root: HTMLElement): void {
       keywordTouched: !!e.keyword,
       pages: e.pages ?? '',
       editingId: e.id,
+      unknown: new Set(),
+      origin: 'edit',
     };
-    renderResult(true);
+    chooserOpen = false;
+    restoreBox.hidden = true;
+    renderResult('heading');
   }
 
   async function remove(e: StoredEntry) {
     if (!(await confirmDialog('Diesen Eintrag löschen?', 'Löschen'))) return;
     list = list.filter((x) => x.id !== e.id);
     saveList(list);
-    if (draft?.editingId === e.id) discard();
+    if (draft?.editingId === e.id) void discard(true);
     renderList();
     announce('Eintrag gelöscht.');
   }
@@ -564,6 +915,57 @@ export function mountApp(root: HTMLElement): void {
     window.addEventListener('message', onMsg);
   }
 
+  // Ctrl/Cmd+Enter: zum Quellenverzeichnis hinzufügen
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return;
+    if (!draft || chooserOpen || document.querySelector('dialog[open]')) return;
+    e.preventDefault();
+    void addToList();
+  });
+
+  // Bildschirmtastatur wahrscheinlich offen: feste Vorschau-Leiste ausblenden
+  const vv = window.visualViewport;
+  if (vv) {
+    const check = () => document.body.classList.toggle('kbd-open', window.innerHeight - vv.height > 140);
+    vv.addEventListener('resize', check);
+  }
+
+  function offerRestore() {
+    const sd = loadDraft();
+    if (!sd) return;
+    const title = typeof sd.data.title === 'string' && sd.data.title.trim() ? ` «${sd.data.title.trim().slice(0, 60)}»` : '';
+    const restore = h('button', { type: 'button', class: 'btn btn-primary' }, 'Wiederherstellen');
+    const dismiss = h('button', { type: 'button', class: 'btn btn-secondary' }, 'Verwerfen');
+    restore.addEventListener('click', () => {
+      restoreBox.hidden = true;
+      draft = {
+        type: sd.type,
+        data: sd.data,
+        warnings: [],
+        confidence: {},
+        keyword: sd.keyword,
+        keywordTouched: sd.keywordTouched,
+        pages: sd.pages,
+        editingId: null,
+        unknown: new Set(sd.unknown),
+        origin: 'manual',
+      };
+      if (!draft.data.accessed) draft.data.accessed = today();
+      chooserOpen = false;
+      renderResult('heading');
+    });
+    dismiss.addEventListener('click', () => {
+      clearDraft();
+      restoreBox.hidden = true;
+      input.focus();
+    });
+    restoreBox.append(
+      h('p', null, h('strong', null, 'Entwurf wiederherstellen?'), ` Du hast zuletzt eine Quelle begonnen: ${TYPE_LABELS[sd.type]}${title}.`),
+      h('div', { class: 'actions' }, restore, dismiss),
+    );
+    restoreBox.hidden = false;
+  }
+
   // ---------- Start ----------
   renderList();
   if (location.hash === '#bm') {
@@ -579,6 +981,8 @@ export function mountApp(root: HTMLElement): void {
       const clean = sanitizeInput(q);
       input.value = clean;
       if (clean) void run(clean);
+    } else {
+      offerRestore();
     }
   }
 }

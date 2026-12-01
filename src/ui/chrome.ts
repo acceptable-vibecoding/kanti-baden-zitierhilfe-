@@ -1,6 +1,6 @@
 import { h } from './dom';
 
-export const REPO_URL = 'https://github.com/joshbusslinger-code/kanti-baden-zitierhilfe-';
+export const REPO_URL = 'https://github.com/acceptable-vibecoding/kanti-baden-zitierhilfe-';
 export const RULES_PDF = 'https://www.kanti-baden.ch/site/assets/files/8743/2025_zitierregeln.pdf';
 export const DISCLAIMER = 'Inoffizielles Schülerprojekt – kein Angebot der Kantonsschule Baden';
 

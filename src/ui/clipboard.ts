@@ -38,11 +38,12 @@ function selectNode(node: Node): void {
 export function copyButton(
   label: string,
   getText: () => string,
-  opts: { selectTarget?: () => Node | null; ariaLabel?: string; className?: string } = {},
+  opts: { selectTarget?: () => Node | null; ariaLabel?: string; className?: string; confirm?: () => Promise<boolean> } = {},
 ): HTMLButtonElement {
   let timer = 0;
   const btn = h('button', { type: 'button', class: opts.className ?? 'btn', 'aria-label': opts.ariaLabel }, label);
   btn.addEventListener('click', async () => {
+    if (opts.confirm && !(await opts.confirm())) return;
     const ok = await copyText(getText());
     window.clearTimeout(timer);
     if (ok) {

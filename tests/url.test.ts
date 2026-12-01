@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { detectInput, normalizeUrl } from '../src/metadata';
 import { formatEntry } from '../src/citation';
-import { cleanData } from '../src/ui/form';
+import { cleanData } from '../src/ui/form-data';
 
 const urlOf = (s: string) => {
   const d = detectInput(s);

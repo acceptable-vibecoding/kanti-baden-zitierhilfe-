@@ -2,7 +2,7 @@
 
 Eine **inoffizielle**, kostenlose und nicht kommerzielle Web-App, die aus einem Link, einer DOI oder einer ISBN Quellenangaben nach den Zitierregeln der Kantonsschule Baden vorschlägt (Fussnote/Kurzbeleg und Quellenverzeichnis-Eintrag).
 
-**Live:** https://joshbusslinger-code.github.io/kanti-baden-zitierhilfe-/
+**Live:** https://acceptable-vibecoding.github.io/kanti-baden-zitierhilfe-/
 
 > **Inoffiziell:** Dieses Projekt ist kein Angebot der Kantonsschule Baden und steht in keiner Verbindung zur Schule. Es werden keine Logos der Schule verwendet. Die Angaben sind Vorschläge ohne Gewähr; prüfe sie immer mit den offiziellen Regeln und den Vorgaben deiner Lehrperson.
 
@@ -65,7 +65,7 @@ VITE_PAGE_PROXY="https://mein-worker.example.workers.dev/?url={url}" npm run bui
 
 ## Mitmachen
 
-Fehler, Wünsche und Fragen bitte als [Issue](https://github.com/joshbusslinger-code/kanti-baden-zitierhilfe-/issues). Pull Requests sind willkommen; bitte vorher kurz ein Issue eröffnen und Tests (`npm test`, `npm run typecheck`) laufen lassen. Sicherheitsprobleme: siehe [SECURITY.md](SECURITY.md).
+Fehler, Wünsche und Fragen bitte als [Issue](https://github.com/acceptable-vibecoding/kanti-baden-zitierhilfe-/issues). Pull Requests sind willkommen; bitte vorher kurz ein Issue eröffnen und Tests (`npm test`, `npm run typecheck`) laufen lassen. Sicherheitsprobleme: siehe [SECURITY.md](SECURITY.md).
 
 ## Zitierregeln und Quellen
 
