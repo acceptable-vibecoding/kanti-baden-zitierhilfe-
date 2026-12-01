@@ -32,13 +32,22 @@ function normalize(tok: string): string {
  * bevorzugt gross geschriebene Wörter (deutsche Substantive, Akronyme wie "KI").
  * Bindestrich-Komposita ("Cowboy-Kitsch") bleiben ganz. Es ist nur ein Vorschlag.
  */
-export function suggestKeyword(title: string | undefined | null): string {
+export function suggestKeyword(
+  title: string | undefined | null,
+  authors?: ReadonlyArray<{ family?: string; given?: string }> | null,
+): string {
+  // Namen der Autoren (z.B. Kanal "Rick Astley" im Titel "Rick Astley - Never Gonna …") sind kein prägnantes Titelwort.
+  const authorWords = new Set<string>();
+  for (const a of authors ?? []) {
+    for (const part of `${a.family ?? ''} ${a.given ?? ''}`.split(/[\s,.]+/)) if (part) authorWords.add(normalize(part));
+  }
   const t = clean(title)
     // Social-Media-Kurzform «…» und Anführungszeichen ignorieren
     .replace(/[«»„“”"]/g, ' ')
     .replace(/…/g, ' … ');
   const raw = t.split(/[\s,;:!?()\[\]{}\/]+/).filter(Boolean);
   const cands: string[] = [];
+  const skipped = new Set<string>();
   for (const r of raw) {
     // Rand-Satzzeichen entfernen, innere (Bindestrich, Apostroph) behalten
     const tok = r.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
@@ -49,12 +58,15 @@ export function suggestKeyword(title: string | undefined | null): string {
       if (!w || !/\p{L}/u.test(w)) continue;
       if (STOP.has(normalize(w))) continue;
       cands.push(w);
+      if (authorWords.has(normalize(w))) skipped.add(w);
     }
   }
   if (cands.length === 0) {
     const first = raw[0]?.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
     return first ?? '';
   }
+  const preferred = cands.filter((w) => !skipped.has(w));
+  if (preferred.length) cands.splice(0, cands.length, ...preferred);
   const capital = cands.find((w) => /^\p{Lu}/u.test(w) || /^\d/.test(w));
   return capital ?? cands[0]!;
 }

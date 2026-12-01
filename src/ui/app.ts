@@ -199,7 +199,7 @@ export function mountApp(root: HTMLElement): void {
       data,
       warnings: [...warnings],
       confidence: { ...confidence },
-      keyword: suggestKeyword(src.title),
+      keyword: suggestKeyword(src.title, src.authors),
       keywordTouched: false,
       pages: '',
       editingId: null,
@@ -314,7 +314,7 @@ export function mountApp(root: HTMLElement): void {
       confidence: d.confidence,
       onChange: (key: string) => {
         if (key === 'title' && !d.keywordTouched) {
-          d.keyword = suggestKeyword(String(d.data.title ?? ''));
+          d.keyword = suggestKeyword(String(d.data.title ?? ''), d.data.authors as any);
           if (keywordInput) keywordInput.value = d.keyword;
         }
         refresh();
@@ -498,7 +498,7 @@ export function mountApp(root: HTMLElement): void {
       data,
       warnings: [],
       confidence: {},
-      keyword: e.keyword ?? suggestKeyword(String(data.title ?? '')),
+      keyword: e.keyword ?? suggestKeyword(String(data.title ?? ''), data.authors as any),
       keywordTouched: !!e.keyword,
       pages: e.pages ?? '',
       editingId: e.id,

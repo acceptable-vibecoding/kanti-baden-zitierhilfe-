@@ -747,7 +747,7 @@ export function formatEntry(data: CitationData, type?: CitationType | SourceType
 // ======================================================================
 
 function keywordOf(c: Ctx, opts?: FootnoteOptions): string {
-  const k = clean(opts?.keyword) || suggestKeyword(c.d.title);
+  const k = clean(opts?.keyword) || suggestKeyword(c.d.title, c.d.authors);
   if (!k) c.warn('Stichwort fehlt.');
   return k;
 }

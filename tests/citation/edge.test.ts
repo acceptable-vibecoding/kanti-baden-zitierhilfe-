@@ -281,3 +281,19 @@ describe('FIELDS_BY_TYPE & Typ-Mapping', () => {
     expect(formatEntry({ ...book(), type: 'buch' }).text).toMatch(/^Muster, Max: Ein Buch/);
   });
 });
+
+describe('suggestKeyword ignoriert Autorennamen (Regression: YouTube "Rick Astley - Never Gonna …")', () => {
+  it('überspringt Namen des Kanals/Autors', () => {
+    const authors = [{ family: 'Astley', given: 'Rick' }];
+    expect(suggestKeyword('Rick Astley - Never Gonna Give You Up (Official Video)')).toBe('Rick');
+    expect(suggestKeyword('Rick Astley - Never Gonna Give You Up (Official Video)', authors)).toBe('Never');
+  });
+  it('fällt auf den Namen zurück, wenn nichts anderes bleibt', () => {
+    expect(suggestKeyword('Astley', [{ family: 'Astley' }])).toBe('Astley');
+  });
+  it('Fussnote nutzt den Autor-Filter', () => {
+    const r = formatFootnote({ type: 'video', title: 'Rick Astley - Never Gonna Give You Up', authors: [{ family: 'Astley', given: 'Rick' }] } as any, 'video' as any);
+    expect(r.text).toContain('Never');
+    expect(r.text).not.toContain('Astley: Rick');
+  });
+});
