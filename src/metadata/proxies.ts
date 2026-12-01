@@ -29,6 +29,11 @@ export const PAGE_TOTAL_BUDGET_MS = 22000;
  * geht an zwei Dienste), spart aber Wartezeit, weil Gratis-Proxys oft 5–20 s brauchen.
  */
 export const HEDGE_DELAY_MS = 3500;
+/**
+ * Gesamtbudget für die optionale Datums-Ergänzung bei Video-Links (ms). Die Watch-Seite wird nur für
+ * Datum/Dauer geholt; danach wird spätestens mit oEmbed-Daten (ohne Datum) weitergemacht.
+ */
+export const VIDEO_DATE_BUDGET_MS = 6000;
 /** Maximale HTML-Grösse, die geparst wird (Zeichen). */
 export const MAX_HTML_CHARS = 1_500_000;
 

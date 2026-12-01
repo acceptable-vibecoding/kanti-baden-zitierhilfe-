@@ -1,14 +1,14 @@
 import type { SourceData } from '../types';
 import { detectInput, type Detected } from './detect';
 import { parseHtmlToSource } from './html';
-import { MAX_HTML_CHARS } from './proxies';
+import { MAX_HTML_CHARS, VIDEO_DATE_BUDGET_MS } from './proxies';
 import { resolveArxiv } from './resolvers/arxiv';
 import { resolveGoogleVolume, resolveIsbn } from './resolvers/books';
 import { resolveDoi } from './resolvers/doi';
 import { resolveOEmbed, videoPlatform, canonicalVideoUrl } from './resolvers/video';
 import { parseWikipediaUrl, resolveWikipedia } from './resolvers/wikipedia';
 import { partialFromUrl, resolveWebpage } from './resolvers/webpage';
-import { addWarning, emptySource, fillGaps, makeCtx, type Ctx, type ResolveOptions } from './util';
+import { addWarning, emptySource, fillGaps, makeCtx, withBudget, type Ctx, type ResolveOptions } from './util';
 
 export * from '../types';
 export { detectInput, normalizeUrl } from './detect';
@@ -26,9 +26,15 @@ export type ResolveResult = { ok: true; source: SourceData } | { ok: false; erro
 async function resolveVideo(url: string, fetchUrl: string, platform: 'youtube' | 'vimeo', ctx: Ctx): Promise<SourceData> {
   const canon = canonicalVideoUrl(fetchUrl, platform);
   // oEmbed (Titel/Kanal) und Seite (Datum/Dauer) parallel; Seite ist nur Zusatz.
+  // Das Datum ist nur Zusatz: nach VIDEO_DATE_BUDGET_MS wird ohne Seite weitergemacht (oEmbed bleibt).
   const [oe, page] = await Promise.all([
     resolveOEmbed(url, platform, ctx),
-    resolveWebpage(canon, canon, ctx).catch(() => null),
+    withBudget<SourceData | null>(
+      VIDEO_DATE_BUDGET_MS,
+      null,
+      (signal) => resolveWebpage(canon, canon, { ...ctx, signal }),
+      ctx.signal,
+    ).catch(() => null),
   ]);
   const pageOk = page && (page.published || page.duration) ? page : null;
   if (oe) {

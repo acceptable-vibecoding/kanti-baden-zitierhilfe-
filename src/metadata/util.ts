@@ -27,6 +27,37 @@ export function makeCtx(opts: ResolveOptions = {}): Ctx {
   };
 }
 
+/**
+ * Führt `work` mit hartem Zeitbudget aus. Nach `ms` wird `fallback` zurückgegeben und das Signal der
+ * Arbeit abgebrochen (laufende Anfragen werden beendet). Scheitert `work`, gilt ebenfalls `fallback`.
+ * Ein Abbruch durch `parent` (Abbruch der UI) wirkt wie ein Timeout.
+ */
+export function withBudget<T>(
+  ms: number,
+  fallback: T,
+  work: (signal: AbortSignal) => Promise<T>,
+  parent?: AbortSignal,
+): Promise<T> {
+  const ac = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let finish: (v: T) => void = () => undefined;
+  const onParent = () => finish(fallback);
+  const timeout = new Promise<T>((resolve) => {
+    finish = (v) => {
+      ac.abort();
+      resolve(v);
+    };
+    timer = setTimeout(() => finish(fallback), ms);
+    if (parent?.aborted) finish(fallback);
+    else parent?.addEventListener('abort', onParent, { once: true });
+  });
+  const run = work(ac.signal).catch(() => fallback);
+  return Promise.race([run, timeout]).finally(() => {
+    clearTimeout(timer);
+    parent?.removeEventListener('abort', onParent);
+  });
+}
+
 export function todayParts(now: Date): { year: number; month: number; day: number } {
   return { year: now.getFullYear(), month: now.getMonth() + 1, day: now.getDate() };
 }
