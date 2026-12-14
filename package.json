@@ -15,7 +15,7 @@
   },
   "devDependencies": {
     "@playwright/test": "^1.65.1",
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "axe-core": "^4.14.1",
     "happy-dom": "^21.0.4",
     "tsx": "^4.23.15",
